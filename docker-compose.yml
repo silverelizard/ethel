@@ -31,7 +31,7 @@ services:
       ETHEL_OIDC_CA_FILE: ${ETHEL_OIDC_CA_FILE:-}
       ROCKET_SECRET_KEY: ${ROCKET_SECRET_KEY:?Set ROCKET_SECRET_KEY in .env (see .env.example)}
     ports:
-      - "8000:8000"
+      - "8901:8000"
     volumes:
       # Put a private CA or self-signed certificate for authentik here.
       - ./certs:/certs:ro
