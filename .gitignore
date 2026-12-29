@@ -41,6 +41,7 @@ frontend/yarn-error.log*
 /.env
 /.env.*
 !/.env.example
+/certs/
 
 # Diesel CLI lock file
 migrations/.diesel_lock

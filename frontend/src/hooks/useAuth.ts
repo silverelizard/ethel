@@ -36,14 +36,6 @@ export function useSession() {
   return { isAuthenticated: query.data, isLoading: query.isLoading, error: query.error }
 }
 
-export function useLogin() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (password: string) => authApi.login(password),
-    onSuccess: () => qc.setQueryData(AUTH_QUERY_KEY, true),
-  })
-}
-
 export function useLogout() {
   const qc = useQueryClient()
   return useMutation({

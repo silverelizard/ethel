@@ -33,13 +33,25 @@ This project was written in a Unix environment, specifically on a MacOS (most re
 
 ### Login
 - Visitors get a public, read-only bottle list at `/`: they can browse, search, filter and use the random bottle picker, but not edit anything. The read-only API routes (`GET /api/bottles/`, `/api/bottles/random`, `/api/categories/`, `/api/sub_categories/`, `/api/storage/`) are public, including storage room and shelf.
-- Adding, editing and deleting requires signing in (the "Sign in" link, or `/login`) with the shared password in `ETHEL_PASSWORD` (at least 12 characters). The app refuses to start without it.
-- Sessions are an encrypted, `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days. Release builds (including Docker) also require `ROCKET_SECRET_KEY` (`openssl rand -base64 32`); if it's unset, debug builds generate a temporary one and `cargo run` logs you out on every restart. Changing the key logs everyone out.
-- Set `ETHEL_SECURE_COOKIE=true` when serving over HTTPS. Over plain HTTP the password and cookie travel unencrypted, so put a TLS reverse proxy in front for anything beyond your home network.
-- `cargo test` needs the dev database running (step 4 above). The tests only read from it.
+- Adding, editing and deleting requires signing in through [authentik](https://goauthentik.io/) (the "Sign in" link, or `/login`). **Anyone authentik lets into the application can edit.** The app refuses to start until authentik is configured.
+- Sessions are an encrypted, `HttpOnly`, `SameSite=Strict` cookie that lasts 24 hours. Removing someone's access in authentik takes effect when their session expires. Release builds (including Docker) also require `ROCKET_SECRET_KEY` (`openssl rand -base64 32`); if it's unset, debug builds generate a temporary one and `cargo run` logs you out on every restart. Changing the key logs everyone out.
+- "Log out" ends the Ethel session only, not the authentik one.
+- Serve Ethel over HTTPS (a TLS reverse proxy) for anything beyond local development.
+- `cargo test` needs the dev database running (step 4 above). The tests only read from it. The sign-in tests (`cargo test --test oidc`) don't need it.
+
+### Setting up authentik
+1. In the admin interface, go to **Applications > Applications > Create with Provider**. Name it `Ethel` with the slug `ethel`, and pick an **OAuth2/OpenID** provider.
+2. Set the client type to **Confidential**, choose an RSA **signing key**, and leave the encryption key empty.
+3. Add the redirect URI (strict): `https://ethel.example.com/api/auth/oidc/callback`. For local development also add `http://localhost:8000/api/auth/oidc/callback` and set `ETHEL_PUBLIC_URL=http://localhost:8000`.
+4. To limit who can edit, bind users or groups to the application. **With no bindings, every authentik user can.**
+5. Copy the client ID and secret into `.env`, along with the other `ETHEL_*` settings from `.env.example`.
+
+If authentik's HTTPS certificate is self-signed or from a private CA, save the certificate (or CA certificate) as `certs/authentik.pem` and set `ETHEL_OIDC_CA_FILE=/certs/authentik.pem` (`certs/authentik.pem` when using `cargo run`). It is trusted only for calls to authentik, and it must cover the hostname in `ETHEL_OIDC_ISSUER`.
+
+The Ethel container must be able to reach authentik at that same hostname. Check the server log if sign-in says it can't reach authentik. If the name doesn't resolve inside the container, add an `extra_hosts` entry to the `app` service.
 
 ### Running with Docker
-1. `cp .env.example .env` and set `POSTGRES_PASSWORD`, `ETHEL_PASSWORD` and `ROCKET_SECRET_KEY`
+1. `cp .env.example .env` and set `POSTGRES_PASSWORD`, `ROCKET_SECRET_KEY` and the authentik settings (see above)
 2. `docker compose up --build -d`
 3. The app is on `http://localhost:8000` and applies database migrations at startup
 
@@ -50,7 +62,7 @@ This project was written in a Unix environment, specifically on a MacOS (most re
 
 ### Running the Project
 1. In the root directory, use `cargo run`
-2. The project should now be running on `localhost` serving the static frontend build with data from the API and asks for the `ETHEL_PASSWORD` login
+2. The project should now be running on `localhost` serving the static frontend build with data from the API, with sign-in through authentik
 
 ### Troubleshooting
 

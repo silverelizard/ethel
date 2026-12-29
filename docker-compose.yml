@@ -24,11 +24,17 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-ethel}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}@db:5432/${POSTGRES_DB:-etheldb}
-      ETHEL_PASSWORD: ${ETHEL_PASSWORD:?Set ETHEL_PASSWORD in .env (see .env.example)}
+      ETHEL_PUBLIC_URL: ${ETHEL_PUBLIC_URL:?Set ETHEL_PUBLIC_URL in .env (see .env.example)}
+      ETHEL_OIDC_ISSUER: ${ETHEL_OIDC_ISSUER:?Set ETHEL_OIDC_ISSUER in .env (see .env.example)}
+      ETHEL_OIDC_CLIENT_ID: ${ETHEL_OIDC_CLIENT_ID:?Set ETHEL_OIDC_CLIENT_ID in .env (see .env.example)}
+      ETHEL_OIDC_CLIENT_SECRET: ${ETHEL_OIDC_CLIENT_SECRET:?Set ETHEL_OIDC_CLIENT_SECRET in .env (see .env.example)}
+      ETHEL_OIDC_CA_FILE: ${ETHEL_OIDC_CA_FILE:-}
       ROCKET_SECRET_KEY: ${ROCKET_SECRET_KEY:?Set ROCKET_SECRET_KEY in .env (see .env.example)}
-      ETHEL_SECURE_COOKIE: ${ETHEL_SECURE_COOKIE:-false}
     ports:
       - "8000:8000"
+    volumes:
+      # Put a private CA or self-signed certificate for authentik here.
+      - ./certs:/certs:ro
 
 volumes:
   db-data:
