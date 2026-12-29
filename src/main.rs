@@ -9,8 +9,9 @@ use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
 use rocket::{Build, Config, Rocket};
 use rocket::fs::{FileServer, relative, NamedFile};
 use rocket::fairing::AdHoc;
-use ethel::auth::{self, AuthConfig};
+use ethel::auth;
 use ethel::error;
+use ethel::oidc::{self, OidcConfig};
 use ethel::Db;
 
 pub mod schema;
@@ -60,22 +61,23 @@ fn rocket() -> _ {
         figment = figment.merge(("databases.my_db.url", url));
     }
 
-    let auth = AuthConfig::from_env().unwrap_or_else(|e| panic!("{e}"));
+    let oidc = OidcConfig::from_env().unwrap_or_else(|e| panic!("{e}"));
 
     let rocket = rocket::custom(figment)
         .attach(AdHoc::config::<Config>())
         .attach(Db::fairing())
         .attach(AdHoc::on_ignite("Run migrations", run_migrations));
-    mount_app(rocket, auth)
+    mount_app(rocket, oidc)
 }
 
 /// Routes, catchers and managed state, without the database fairings, so
 /// tests can exercise the auth layer without a running Postgres.
-fn mount_app(rocket: Rocket<Build>, auth: AuthConfig) -> Rocket<Build> {
+fn mount_app(rocket: Rocket<Build>, oidc: OidcConfig) -> Rocket<Build> {
     rocket
-        .manage(auth)
+        .manage(oidc)
         .register("/api", catchers![auth::unauthorized, auth::forbidden, error::api_default])
-        .mount("/api/auth", routes![auth::login, auth::logout, auth::me])
+        .mount("/api/auth", routes![auth::logout, auth::me])
+        .mount("/api/auth/oidc", routes![oidc::login, oidc::callback])
         .mount("/", FileServer::from(relative!("/build")).rank(1))
         .mount("/static", routes![files,])
         .mount("/", routes![fallback_url,])
@@ -109,10 +111,14 @@ fn mount_app(rocket: Rocket<Build>, auth: AuthConfig) -> Rocket<Build> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rocket::http::{ContentType, Cookie, Method, Status};
+    use rocket::http::{ContentType, Cookie, CookieJar, Method, Status};
     use rocket::local::blocking::Client;
 
-    const PASSWORD: &str = "correct horse battery";
+    /// Stands in for a sign-in; the real flow is covered by tests/oidc.rs.
+    #[post("/sign-in")]
+    fn sign_in(cookies: &CookieJar<'_>) {
+        auth::start_session(cookies, false);
+    }
 
     /// Needs the dev database running (Rocket refuses to start routes that use
     /// `Db` without its pool). Tests never write to it: unauthenticated
@@ -125,29 +131,24 @@ mod tests {
         let figment = Config::figment()
             .merge(("databases.my_db.url", url))
             .merge(("databases.my_db.pool_size", 2));
-        let auth = AuthConfig::new(PASSWORD, false).unwrap();
-        let rocket = rocket::custom(figment).attach(Db::fairing());
-        Client::tracked(mount_app(rocket, auth))
+        // Never contacted: these tests don't go through the provider.
+        let oidc = OidcConfig::new("http://localhost:8000", "https://auth.invalid/", "id", "secret", None)
+            .unwrap();
+        let rocket = rocket::custom(figment)
+            .attach(Db::fairing())
+            .mount("/test", routes![sign_in]);
+        Client::tracked(mount_app(rocket, oidc))
             .expect("failed to start; is the dev database up? (see README)")
     }
 
-    fn login(client: &Client, password: &str) -> Status {
-        client
-            .post("/api/auth/login")
-            .header(ContentType::JSON)
-            .body(format!(r#"{{"password":"{password}"}}"#))
-            .dispatch()
-            .status()
-    }
-
-    /// Every mounted /api route except login/logout, with `<id>` filled in.
+    /// Every mounted /api route except sign-in/logout, with `<id>` filled in.
     fn api_routes(client: &Client) -> Vec<(Method, String)> {
         let routes: Vec<_> = client
             .rocket()
             .routes()
             .map(|r| (r.method, r.uri.to_string()))
             .filter(|(_, uri)| uri.starts_with("/api/"))
-            .filter(|(_, uri)| uri != "/api/auth/login" && uri != "/api/auth/logout")
+            .filter(|(_, uri)| !uri.starts_with("/api/auth/oidc/") && uri != "/api/auth/logout")
             .map(|(m, uri)| {
                 let path = uri.split('?').next().unwrap_or(&uri).replace("<id>", "1");
                 (m, path)
@@ -210,25 +211,8 @@ mod tests {
     }
 
     #[test]
-    fn wrong_password_is_rejected() {
-        let client = client();
-        assert_eq!(login(&client, "not the password"), Status::Unauthorized);
-        assert!(client.cookies().get_private(auth::SESSION_COOKIE).is_none());
-    }
-
-    #[test]
-    fn login_sets_a_hardened_cookie_and_unlocks_the_api() {
-        let client = client();
-        let res = client
-            .post("/api/auth/login")
-            .header(ContentType::JSON)
-            .body(format!(r#"{{"password":"{PASSWORD}"}}"#))
-            .dispatch();
-        assert_eq!(res.status(), Status::NoContent);
-        let set_cookie = res.headers().get_one("Set-Cookie").unwrap().to_string();
-        assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
-        assert!(set_cookie.contains("SameSite=Strict"), "{set_cookie}");
-
+    fn a_session_unlocks_the_api_until_logout() {
+        let client = logged_in();
         assert_eq!(client.get("/api/auth/me").dispatch().status(), Status::NoContent);
         for (method, uri) in protected_routes(&client) {
             if method == Method::Get {
@@ -236,12 +220,6 @@ mod tests {
                 assert_eq!(status.class(), rocket::http::StatusClass::Success, "{method} {uri}: {status}");
             }
         }
-    }
-
-    #[test]
-    fn logout_ends_the_session() {
-        let client = client();
-        assert_eq!(login(&client, PASSWORD), Status::NoContent);
         assert_eq!(client.post("/api/auth/logout").dispatch().status(), Status::NoContent);
         assert_eq!(client.get("/api/auth/me").dispatch().status(), Status::Unauthorized);
     }
@@ -256,14 +234,15 @@ mod tests {
             .dispatch();
         assert_eq!(forged.status(), Status::Unauthorized);
 
-        let thirty_one_days_ago = std::time::SystemTime::now()
+        let too_old = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs()
-            - 31 * 24 * 60 * 60;
+            - auth::SESSION_MAX_AGE.as_secs()
+            - 60;
         let expired = client
             .get("/api/auth/me")
-            .private_cookie(Cookie::new(auth::SESSION_COOKIE, thirty_one_days_ago.to_string()))
+            .private_cookie(Cookie::new(auth::SESSION_COOKIE, too_old.to_string()))
             .dispatch();
         assert_eq!(expired.status(), Status::Unauthorized);
     }
@@ -279,7 +258,7 @@ mod tests {
     /// or target an id that doesn't exist, so nothing is modified.
     fn logged_in() -> Client {
         let client = client();
-        assert_eq!(login(&client, PASSWORD), Status::NoContent);
+        assert_eq!(client.post("/test/sign-in").dispatch().status(), Status::Ok);
         client
     }
 
@@ -407,11 +386,5 @@ mod tests {
             assert_eq!(status, Status::UnprocessableEntity, "{uri}");
             assert_eq!(details, format!("{field} must be a whole number"), "{uri}");
         }
-    }
-
-    #[test]
-    fn weak_or_missing_password_refuses_to_start() {
-        assert!(AuthConfig::new("", false).is_err());
-        assert!(AuthConfig::new("short", false).is_err());
     }
 }

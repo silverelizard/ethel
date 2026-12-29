@@ -32,9 +32,7 @@ export async function apiFetch<T>(
     },
   })
 
-  // A failed login is also a 401, but that's the login form's error to show,
-  // not a signal that an existing session ended.
-  if (res.status === 401 && path !== '/auth/login') {
+  if (res.status === 401) {
     onUnauthorized?.()
   }
 

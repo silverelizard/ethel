@@ -3,6 +3,7 @@ extern crate rocket;
 
 pub mod auth;
 pub mod error;
+pub mod oidc;
 
 use rocket::http::Status;
 use rocket::request::{FromRequest, Outcome, Request};

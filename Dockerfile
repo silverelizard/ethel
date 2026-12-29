@@ -9,7 +9,7 @@ RUN npm run build -- --outDir ../build
 
 # --- Stage 2: build the Rocket backend (needs nightly for decl_macro) ---
 FROM rustlang/rust:nightly-bookworm AS backend-build
-RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
@@ -19,7 +19,7 @@ RUN cargo build --release
 
 # --- Stage 3: slim runtime image ---
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends libpq5 ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 libssl3 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=backend-build /app/target/release/ethel ./ethel

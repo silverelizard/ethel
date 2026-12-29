@@ -1,14 +1,11 @@
 import { apiFetch } from './client'
 
+/** Signing in is a full page navigation: the backend redirects to authentik. */
+export const LOGIN_URL = '/api/auth/oidc/login'
+
 const realAuthApi = {
   /** Resolves if the session cookie is valid; rejects with a 401 ApiError otherwise. */
   me: () => apiFetch<void>('/auth/me'),
-
-  login: (password: string) =>
-    apiFetch<void>('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ password }),
-    }),
 
   logout: () => apiFetch<void>('/auth/logout', { method: 'POST' }),
 }
@@ -16,7 +13,6 @@ const realAuthApi = {
 // Mock mode has no backend, so it is always "logged in".
 const mockAuthApi: typeof realAuthApi = {
   me: async () => {},
-  login: async () => {},
   logout: async () => {},
 }
 
